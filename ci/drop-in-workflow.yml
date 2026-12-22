@@ -3,10 +3,9 @@
 # Needs one secret, ANTHROPIC_API_KEY. No configuration, no test data, no running app.
 #   push to the default branch -> the map is brought up to date (only changed files are read)
 #   pull request               -> the change is compared through the map; a person confirms the list
-# The job never judges the pull request: it is green when the check ran to the end, and red when it
-# did not, so a broken check cannot look like a clean one.
-#
-# STATUS: not yet run on GitHub.
+# The report is a comment on the pull request. The job is red when something looks wrong, and also
+# when the check did not finish, so a broken check cannot look like a clean one. Red does not stop a
+# merge, unless you make this check required in the branch rules.
 name: autotester
 
 on:
@@ -17,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write # for the comment with the report
 
 concurrency:
   group: autotester-${{ github.event.pull_request.number || github.ref }}
@@ -74,6 +74,7 @@ jobs:
         run: npm run map -- ../app "$GITHUB_SHA" --out "$MAP"
 
       - name: Check the pull request
+        id: check
         if: github.event_name == 'pull_request'
         working-directory: autotester
         env:
@@ -99,3 +100,42 @@ jobs:
         with:
           name: autotester-report
           path: ${{ runner.temp }}/report
+
+      # one comment, brought up to date by each run; a failed check replaces an old result
+      - name: Post the report as a comment
+        if: "!cancelled() && github.event_name == 'pull_request'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CHECK: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo '<!-- autotester-report -->'
+            if [ "$CHECK" = success ]; then
+              head -c 60000 "$RUNNER_TEMP/report/report.md"
+            else
+              echo '## The check did not finish'
+              echo
+              echo 'There is no result for this commit. Open the run to see why.'
+            fi
+            printf '\n\nCommit %s. [Open the run](%s)\n' "$HEAD" "$RUN"
+          } > "$RUNNER_TEMP/comment.md"
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- autotester-report -->"))) | .id' | sed -n 1p)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md" --silent
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" --silent
+          fi
+
+      - name: Does something look wrong?
+        if: "!cancelled() && github.event_name == 'pull_request' && steps.check.outcome == 'success'"
+        run: |
+          wrong=$(jq '[.review.findings[] | select(.check != "refuted" and .intent == "looks wrong")] | length' "$RUNNER_TEMP/report/report.json")
+          if [ "$wrong" != 0 ]; then
+            echo "::error::The report lists $wrong change(s) that look wrong. Read the comment on the pull request."
+            exit 1
+          fi
