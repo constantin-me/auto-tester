@@ -59,7 +59,9 @@ jobs:
           head=$(git -C app rev-parse HEAD)
           # just after a push, the pull request can still show the commit before it; its branch does not
           if [ "$(jq -r .head.repo.full_name "$RUNNER_TEMP/pull.json")" = "$GH_REPO" ]; then
-            head=$(git -C app rev-parse "refs/remotes/origin/$(jq -r .head.ref "$RUNNER_TEMP/pull.json")")
+            # a branch that was deleted after the merge has no newer commit: keep the one from the pull request
+            tip=$(git -C app rev-parse --verify --quiet "refs/remotes/origin/$(jq -r .head.ref "$RUNNER_TEMP/pull.json")" || true)
+            head=${tip:-$head}
           fi
           echo "head=$head" >> "$GITHUB_OUTPUT"
           echo "base=$(jq -r .base.sha "$RUNNER_TEMP/pull.json")" >> "$GITHUB_OUTPUT"
@@ -130,6 +132,7 @@ jobs:
             echo '<!-- autotester-report -->'
             if [ "$CHECK" = success ]; then
               head -c 60000 "$RUNNER_TEMP/report/report.md"
+              if [ "$(wc -c < "$RUNNER_TEMP/report/report.md")" -gt 60000 ]; then printf '\n\n**The report is longer than a comment can be. Open the run to read all of it.**'; fi
             else
               echo '## The check did not finish'
               echo
