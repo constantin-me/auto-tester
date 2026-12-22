@@ -154,8 +154,21 @@ export function pointsIntoDiff(f: { file: string; line: number }, diff: FileChan
   );
 }
 
+/** Shorter than this is no reason ("none", "placeholder"). */
+const MIN_REASON = 40;
+
 export async function review(ctx: Context, diff: FileChange[], ask: Ask): Promise<ReviewResult> {
-  const first = await ask({ model: REVIEW_MODEL, effort: "medium", system: FIND, user: ctx.text, schema: Review });
+  const look = () => ask({ model: REVIEW_MODEL, effort: "medium", system: FIND, user: ctx.text, schema: Review });
+  let first = await look();
+  if (!first.value.findings.length) {
+    // "nothing changed" is the answer that does harm when it is wrong or lazy: it needs two readings and a reason
+    const again = await look();
+    const inputTokens = first.inputTokens + again.inputTokens;
+    const outputTokens = first.outputTokens + again.outputTokens;
+    const best = again.value.findings.length || again.value.unchanged.length > first.value.unchanged.length ? again : first;
+    if (!best.value.findings.length && best.value.unchanged.trim().length < MIN_REASON) throw new Error("the comparison gave no findings and no reason, so it does not count as a clean result");
+    first = { value: best.value, inputTokens, outputTokens };
+  }
   const dropped: string[] = [];
   const found = first.value.findings.filter((f) => pointsIntoDiff(f, diff) || (dropped.push(f.title), false));
   const out: ReviewResult = { findings: [], unchanged: first.value.unchanged, skipped: ctx.skipped, dropped, inputTokens: first.inputTokens, outputTokens: first.outputTokens };

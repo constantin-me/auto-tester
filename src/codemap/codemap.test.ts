@@ -10,7 +10,7 @@ import { impactOf, mergeImpact } from "./impact.js";
 import { linkMap, Resolver } from "./links.js";
 import { changes, unreadable } from "./repo.js";
 import { toMarkdown } from "./report.js";
-import { pointsIntoDiff } from "./review.js";
+import { pointsIntoDiff, review } from "./review.js";
 import type { CodeMap, FileReading } from "./schema.js";
 import { isSecretFile, maskSecrets } from "./secrets.js";
 import { gaps, verifyReading } from "./verify.js";
@@ -225,4 +225,19 @@ test("a file that only passes names on does not connect everything behind it", (
   assert.ok(m.has("main.py#cart", "app/shop/prices.py#net_price"));
   assert.equal(m.links.some((l) => l.from.startsWith("app/shop/__init__.py")), false);
   assert.equal(m.has("main.py", "app/shop/stock.py"), false);
+});
+
+test("a clean result needs two readings that agree and a real reason", async () => {
+  const ctx = { text: "", entries: new Map(), skipped: [] };
+  const run = (answers: unknown[]) => {
+    let n = 0;
+    const ask: Ask = async (q) => ({ value: q.schema.parse(answers[n++]), inputTokens: 1, outputTokens: 1 });
+    return review(ctx, [], ask).then((r) => ({ r, n }));
+  };
+  const none = (unchanged: string) => ({ findings: [], unchanged });
+  const ok = await run([none("placeholder"), none("Only a private helper was renamed, and every caller was renamed with it.")]);
+  assert.equal(ok.n, 2);
+  assert.match(ok.r.unchanged, /private helper/);
+  assert.equal(ok.r.inputTokens, 2);
+  await assert.rejects(run([none("placeholder"), none("")]), /does not count as a clean result/);
 });
