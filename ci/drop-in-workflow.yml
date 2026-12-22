@@ -59,7 +59,8 @@ jobs:
       - run: npm ci --ignore-scripts
         working-directory: autotester
 
-      # a pull request reads the newest map of the default branch
+      # a pull request starts from its own last map, else from the default branch's newest one. An older
+      # map costs time, not correctness: every file that differs from it is read again
       - uses: actions/cache/restore@v4
         with:
           path: .autotester-map
@@ -75,6 +76,7 @@ jobs:
 
       - name: Check the pull request
         id: check
+        timeout-minutes: 20 # less than the job, so that a run that takes too long still replaces an old report
         if: github.event_name == 'pull_request'
         working-directory: autotester
         env:
