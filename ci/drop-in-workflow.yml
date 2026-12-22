@@ -1,0 +1,94 @@
+# Auto-tester, map version. Copy to `.github/workflows/autotester.yml` in any repository.
+#
+# Needs one secret, ANTHROPIC_API_KEY. No configuration, no test data, no running app.
+#   push to the default branch -> the map is brought up to date (only changed files are read)
+#   pull request               -> the change is compared through the map; a person confirms the list
+# The job never judges the pull request: it is green when the check ran to the end, and red when it
+# did not, so a broken check cannot look like a clean one.
+#
+# STATUS: not yet run on GitHub.
+name: autotester
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autotester-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAP: ${{ github.workspace }}/.autotester-map/codemap.json
+
+jobs:
+  autotester:
+    # a pull request from a fork gets no secrets, so the check cannot run there
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Is the key there?
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Add the repository secret ANTHROPIC_API_KEY (Settings, Secrets and variables, Actions)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: constantin-me/auto-tester
+          ref: master # better: a full commit id, because this code runs with your key
+          path: autotester
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: autotester/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: autotester
+
+      # a pull request reads the newest map of the default branch
+      - uses: actions/cache@v4
+        with:
+          path: .autotester-map
+          key: autotester-map-${{ github.run_id }}
+          restore-keys: autotester-map-
+
+      - name: Update the map
+        if: github.event_name == 'push'
+        working-directory: autotester
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run map -- ../app "$GITHUB_SHA" --out "$MAP"
+
+      - name: Check the pull request
+        if: github.event_name == 'pull_request'
+        working-directory: autotester
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/about.txt"
+          npm run check -- ../app "$BASE" "$HEAD" --map "$MAP" --about "$RUNNER_TEMP/about.txt" --out "$RUNNER_TEMP/report"
+          cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: autotester-report
+          path: ${{ runner.temp }}/report

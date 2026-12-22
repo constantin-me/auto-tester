@@ -1,0 +1,80 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { defaultAsk } from "../codemap/ask.js";
+import { buildMap, loadMap, saveMap } from "../codemap/build.js";
+import { entryKey, impactOf, mergeImpact } from "../codemap/impact.js";
+import { linkMap } from "../codemap/links.js";
+import { changes, commitOf, mergeBase, readBlobs } from "../codemap/repo.js";
+import { toMarkdown, type CheckReport } from "../codemap/report.js";
+import { contextOf, review } from "../codemap/review.js";
+import type { CodeMap } from "../codemap/schema.js";
+
+/**
+ * Check a pull request against the map. No configuration.
+ *   npm run check -- <repo> <base> <head> [--map <file>] [--about <file>] [--out <folder>]
+ * A missing or old map is brought up to date first. Exit code: 0 = the check ran (whatever it
+ * found), 1 = it did not run to the end. A broken check never looks like a clean one.
+ */
+const argv = process.argv.slice(2);
+const option = (name: string) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? argv.splice(i, 2)[1] : undefined;
+};
+const mapArg = option("--map");
+const aboutArg = option("--about");
+const outArg = option("--out");
+const [repoArg, baseRef, headRef] = argv;
+if (!repoArg || !baseRef || !headRef) {
+  console.error("usage: npm run check -- <path-to-git-repo> <base> <head> [--map <file>] [--about <file with the PR text>] [--out <folder>]");
+  process.exit(2);
+}
+
+const started = Date.now();
+const repo = resolve(repoArg);
+const mapFile = resolve(mapArg ?? `${repo}/.autotester/codemap.json`);
+const outDir = resolve(outArg ?? `${repo}/.autotester/check`);
+const { ask, via } = defaultAsk();
+const step = (msg: string) => console.log(`[check] ${((Date.now() - started) / 1000).toFixed(1)} s  ${msg}`);
+
+const base = mergeBase(repo, baseRef, headRef);
+const head = commitOf(repo, headRef);
+const diff = changes(repo, base, head);
+step(`${diff.length} changed files, via ${via}`);
+
+const stored = loadMap(mapFile);
+const b = await buildMap(repo, base, stored, ask);
+if (b.stats.read) saveMap(mapFile, b.map);
+const h = await buildMap(repo, head, b.map, ask);
+for (const s of [b.stats, h.stats]) if (s.failed.length) throw new Error(`the map is not complete, these files could not be read: ${s.failed.join(", ")}`);
+step(`map ready: ${b.stats.read + h.stats.read} files read, ${h.stats.reused} reused`);
+
+const textsOf = (map: CodeMap) => {
+  const blobs = readBlobs(repo, Object.values(map.files).map((f) => f.blob));
+  return (path: string) => (map.files[path] ? blobs.get(map.files[path].blob) : undefined);
+};
+const headText = textsOf(h.map);
+const headLinks = linkMap(h.map, headText);
+const impact = mergeImpact(impactOf(b.map, linkMap(b.map, textsOf(b.map)), diff, "base"), impactOf(h.map, headLinks, diff, "head"));
+step(`${impact.changed.length} changed parts reach ${impact.reached.length} entries`);
+
+const ctx = contextOf(b.map, h.map, headLinks, impact, diff, headText, aboutArg ? readFileSync(aboutArg, "utf8") : "");
+const result = impact.changed.length ? await review(ctx, diff, ask) : { findings: [], unchanged: "", skipped: [], dropped: [], inputTokens: 0, outputTokens: 0 };
+step(`${result.findings.length} differences, ${result.findings.filter((f) => f.check === "refuted").length} refuted`);
+
+const report: CheckReport = {
+  repo,
+  base,
+  head,
+  files: diff.length,
+  impact,
+  review: result,
+  // both versions, as in `impact`: a removed page counts too
+  entriesTotal: new Set([b.map, h.map].flatMap((m) => Object.values(m.files).flatMap((f) => f.units.filter((u) => u.entry).map(entryKey)))).size,
+  filesRead: b.stats.read + h.stats.read,
+  seconds: Math.round((Date.now() - started) / 1000),
+};
+mkdirSync(outDir, { recursive: true });
+writeFileSync(`${outDir}/report.json`, JSON.stringify(report, null, 2) + "\n");
+writeFileSync(`${outDir}/report.md`, toMarkdown(report));
+console.log("\n" + toMarkdown(report));
+step(`wrote ${outDir}/report.md and report.json`);
