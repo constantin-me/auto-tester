@@ -45,7 +45,9 @@ const stored = loadMap(mapFile);
 const b = await buildMap(repo, base, stored, ask);
 if (b.stats.read) saveMap(mapFile, b.map);
 const h = await buildMap(repo, head, b.map, ask);
-for (const s of [b.stats, h.stats]) if (s.failed.length) throw new Error(`the map is not complete, these files could not be read: ${s.failed.join(", ")}`);
+for (const { stats: s, map } of [b, h]) {
+  if (s.failed.length) throw new Error(`the map is not complete, these files could not be read:\n${s.failed.map((f) => `  ${f}: ${map.unread[f]}`).join("\n")}`);
+}
 step(`map ready: ${b.stats.read + h.stats.read} files read, ${h.stats.reused} reused`);
 
 const textsOf = (map: CodeMap) => {

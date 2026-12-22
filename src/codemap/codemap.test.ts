@@ -97,9 +97,15 @@ test("a file that cannot be read is reported, not dropped", async () => {
   try {
     const { map, stats } = await buildMap(p.dir, p.first, undefined, async () => {
       throw new Error("no answer");
-    });
+    }, { waitMs: 1 });
     assert.deepEqual(stats.failed, ["a.py"]);
     assert.match(map.unread["a.py"]!, /no answer/);
+    let n = 0; // a service that is busy for a moment does not fail the file
+    const later = await buildMap(p.dir, p.first, undefined, async (q) => {
+      if (++n < 4) throw new Error("busy");
+      return { value: q.schema.parse({ role: "", units: [] }), inputTokens: 1, outputTokens: 1 };
+    }, { waitMs: 1 });
+    assert.deepEqual(later.stats.failed, []);
   } finally {
     p.done();
   }

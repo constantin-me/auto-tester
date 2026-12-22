@@ -60,10 +60,10 @@ jobs:
         working-directory: autotester
 
       # a pull request reads the newest map of the default branch
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: .autotester-map
-          key: autotester-map-${{ github.run_id }}
+          key: autotester-map-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: autotester-map-
 
       - name: Update the map
@@ -86,6 +86,13 @@ jobs:
           printf '%s\n\n%s\n' "$TITLE" "$BODY" > "$RUNNER_TEMP/about.txt"
           npm run check -- ../app "$BASE" "$HEAD" --map "$MAP" --about "$RUNNER_TEMP/about.txt" --out "$RUNNER_TEMP/report"
           cat "$RUNNER_TEMP/report/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # also after a failure: files that were read are not read (and paid for) again
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('.autotester-map/codemap.json') != ''
+        with:
+          path: .autotester-map
+          key: autotester-map-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'pull_request'
