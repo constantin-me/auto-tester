@@ -1,25 +1,28 @@
 # Auto-tester, map version. Copy to `.github/workflows/autotester.yml` in any repository.
 #
 # Needs one secret, ANTHROPIC_API_KEY. No configuration, no test data, no running app.
-#   push to the default branch -> the map is brought up to date (only changed files are read)
-#   pull request               -> the change is compared through the map; a person confirms the list
+# A push starts nothing, because each run costs tokens. A person starts it:
+#   label `run-autotester` on a pull request -> the change is compared through the map. The label is
+#                                               taken off again; add it once more for a new run
+#   Actions > autotester > Run workflow      -> the map of the default branch is brought up to date, so
+#                                               that the first check of a new pull request is cheaper
 # The report is a comment on the pull request. The job is red when something looks wrong, and also
 # when the check did not finish, so a broken check cannot look like a clean one. Red does not stop a
 # merge, unless you make this check required in the branch rules.
 name: autotester
 
 on:
-  push:
-    branches: [main, master]
+  workflow_dispatch:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [labeled]
 
 permissions:
   contents: read
   pull-requests: write # for the comment with the report
 
 concurrency:
-  group: autotester-${{ github.event.pull_request.number || github.ref }}
+  # with the label: another label must not cancel a check that is running
+  group: autotester-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 env:
@@ -28,10 +31,17 @@ env:
 jobs:
   autotester:
     # a pull request from a fork gets no secrets, so the check cannot run there
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch' || (github.event.label.name == 'run-autotester' && github.event.pull_request.head.repo.full_name == github.repository)
+    # another label makes a skipped job: it needs another name, or it could hide a red result
+    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-autotester') && 'autotester' || 'autotester (not asked for)' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Take the label off, so that it can be added again
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/run-autotester" --silent || true
       - name: Is the key there?
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -68,7 +78,7 @@ jobs:
           restore-keys: autotester-map-
 
       - name: Update the map
-        if: github.event_name == 'push'
+        if: github.event_name == 'workflow_dispatch'
         working-directory: autotester
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
