@@ -4,6 +4,8 @@
   "description": "AI-driven visual E2E testing system: watches code changes, guesses affected UI flows, drives a browser, reports behavioral differences (advisory).",
   "type": "module",
   "scripts": {
+    "map": "node --import tsx src/cli/map.ts",
+    "check": "node --import tsx src/cli/check.ts",
     "bootstrap": "tsx src/cli/bootstrap.ts",
     "enrich": "tsx --env-file-if-exists=.env src/cli/enrich.ts",
     "pin": "tsx src/cli/pin.ts",
