@@ -5,7 +5,7 @@ import { makeStore } from "../store/store.js";
 import { toMermaid } from "../mindmap/mermaid.js";
 import { QaSession } from "../qa/driver.js";
 import { candidateTexts, chromeAssertions, classify, globalTexts, observedAssertions, planVisits, withObserved, type FlowStatus } from "../qa/plan.js";
-import { Judge, mapLimit, type UsageRecord } from "../jev/client.js";
+import { judgeFor, mapLimit, type UsageRecord } from "../jev/client.js";
 import { classifyUiTexts, type UiText } from "../jev/judgments.js";
 import { JevCache } from "../jev/cache.js";
 import { comparable, countStates, evaluateAssertions, probeSelectors, toFingerprints, toStates, type AssertionCache, type AssertionState } from "../compare/compare.js";
@@ -64,7 +64,7 @@ async function main() {
     const loaded = results.filter((r) => r.status === "ok" && r.ev.finalPath === r.v.path);
     const textsOf = new Map(loaded.map((r) => [r.v.node.id, candidateTexts(r.ev)]));
     const chrome = globalTexts([...textsOf.values()]);
-    const judge = new Judge({ model: config.jev.model, onUsage: (u) => usage.push(u) });
+    const judge = judgeFor(config.jev, (u) => usage.push(u));
     // same page, same texts -> same answer: a re-baseline of unchanged pages costs nothing
     const uiTextCache = new JevCache<{ choice: string; confidence: number }[]>(join(resolve(baseDir, config.qa.runsDir, "..", "cache"), "ui-text.json"), config.jev.model ?? "sdk-default");
     const kept = new Map<string, UiText[]>();

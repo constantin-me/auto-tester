@@ -5,7 +5,7 @@ import { makeStore } from "../store/store.js";
 import { readCommit, readRange, readWorkingTree } from "../diff/git.js";
 import { detectCandidates, isDirect } from "../detect/impact.js";
 import { viewIndexFor } from "../bootstrap/crawl.js";
-import { Judge, type UsageRecord } from "../jev/client.js";
+import { judgeFor, type UsageRecord } from "../jev/client.js";
 import {
   askExecution,
   askTriage,
@@ -77,12 +77,9 @@ async function main() {
   const usage: UsageRecord[] = [];
   // every Jev call is debited; past the cap nothing new starts, running work finishes (see budget/ledger.ts)
   const ledger = new BudgetLedger(config.budget.maxTokens, config.budget.reserveForChecks);
-  const judge = new Judge({
-    model: config.jev.model,
-    onUsage: (u) => {
-      usage.push(u);
-      ledger.debit(u);
-    },
+  const judge = judgeFor(config.jev, (u) => {
+    usage.push(u);
+    ledger.debit(u);
   });
   // same change, same question, same state, same model -> same answer, free (--no-cache to re-ask)
   const cacheDir = resolve(baseDir, config.qa.runsDir, "..", "cache");
