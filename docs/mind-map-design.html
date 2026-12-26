@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Auto-tester mind-map design</title>
+<meta name="claude:search" content="Short design for the auto-tester mind-map: agents read a codebase into a map, and each pull request is checked through that map. Shows a diagram of the two CI jobs, one worked example, test results, what to keep, change and drop, the limits, and the commands to try it. Green and white page.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#071f1b);--ink:light-dark(#10241f,#eaf4ee);--soft:light-dark(#4b615a,#a9c2b9);--line:light-dark(#cfdcd6,#24473f);--tint:light-dark(#e6f5c8,#1d4a3c);--bad:light-dark(#b8331c,#ff8a75)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px);max-width:20ch}h2{font-size:clamp(25px,3.2vw,33px);margin-bottom:12px}h3{font-size:18px;line-height:1.25}
+p{margin:0 0 12px;max-width:68ch}.in{max-width:1180px;margin:auto;padding:52px 20px}
+header{background:#00463c;color:#fff}header .lead{font-size:18px;margin-top:16px;color:#dcebe3}
+.lane{margin-top:30px}.lane>b{display:block;margin-bottom:10px;color:#e6f5c8;font:700 18px "Inter Tight",sans-serif}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:26px}
+.steps div{position:relative;background:#0b5a4d;padding:14px 16px}.steps div.map{background:#e6f5c8;color:#0d2a23}.steps div.you{background:#ff6f59;color:#2a0a04}
+.steps strong{display:block;font:700 17px/1.2 "Inter Tight",sans-serif;margin-bottom:4px}.steps span{font-size:14.5px;line-height:1.4;display:block}
+.steps div+div::before{content:"→";position:absolute;left:-23px;top:50%;transform:translateY(-50%);color:#e6f5c8;font-size:20px}
+section+section{border-top:1px solid var(--line)}
+.fig{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;margin:22px 0}
+.fig b{display:block;font:700 clamp(30px,4.4vw,46px)/1 "Inter Tight",sans-serif;margin-bottom:8px}.fig span{color:var(--soft);font-size:15px;display:block}
+.chain{list-style:none;padding:0;margin:18px 0;display:grid;gap:0;max-width:820px}
+.chain li{padding:12px 16px;border-left:4px solid #00836f;margin-left:6px}.chain li:nth-child(odd){background:var(--tint)}.chain small{display:block;color:var(--soft);font-size:14px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px}ul{padding-left:20px;margin:10px 0}li{margin-bottom:7px}.chain li{margin-bottom:0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px}
+.warn{color:var(--bad);font-weight:600}pre{overflow-x:auto;background:var(--tint);padding:14px 16px;font-size:14px;margin:6px 0 16px}code{overflow-wrap:anywhere;font-size:.92em}pre code{overflow-wrap:normal}
+@media(max-width:820px){.steps,.three,.two{grid-template-columns:1fr}.steps{gap:28px}.steps div+div::before{content:"↓";left:16px;top:-14px}.fig{grid-template-columns:1fr 1fr}.in{padding:38px 16px}}
+</style></head><body>
+<header><div class="in">
+<h1>Agents map the code once. Each pull request is checked through the map.</h1>
+<p class="lead">There are no rules to write, no test data and no running app. You confirm only what the pull request changes. The first version works on two projects on this computer. It has not run on GitHub yet.</p>
+<div class="lane"><b>Job 1: when code is merged. About 4 minutes the first time, then only changed files.</b><div class="steps">
+<div><strong>Read</strong><span>An agent reads each file: its parts, what each part does, and which page or command it serves.</span></div>
+<div><strong>Verify</strong><span>Code compares each claim with the file. A claim that does not match is thrown away.</span></div>
+<div><strong>Link</strong><span>Code finds who uses what: names, paths and templates.</span></div>
+<div class="map"><strong>The mind-map</strong><span>One file, kept in the CI cache.</span></div></div></div>
+<div class="lane"><b>Job 2: on a pull request. About 20 seconds for a small one.</b><div class="steps">
+<div class="map"><strong>Follow the change</strong><span>From the changed lines, through the map, to the pages and commands they can reach.</span></div>
+<div><strong>Compare</strong><span>An agent lists what behaved one way before and behaves another way now.</span></div>
+<div><strong>Try to disprove</strong><span>A second reader tests each claim against the code.</span></div>
+<div class="you"><strong>You confirm</strong><span>A checklist: looks wrong, you decide, looks meant.</span></div></div></div>
+</div></header>
+
+<section><div class="in"><h2>One real example</h2>
+<p>DVinyl commit <code>4a49e52</code> made the back link remember the page you came from. The check put this at the top of its list:</p>
+<ol class="chain"><li><strong>Changed</strong><small><code>core/helpers.ts</code>, the function that decides if a return address is safe</small></li>
+<li><strong>Reaches</strong><small>The item page, for every type of item</small></li>
+<li><strong>Before</strong><small>The <code>from</code> value in the address was ignored</small></li>
+<li><strong>Now</strong><small class="warn">A crafted link can run a script in the signed-in user's page</small></li>
+<li><strong>See it</strong><small>The report gives the exact address to open</small></li></ol>
+<p>The problem was real. The DVinyl authors fixed the escaping later, in commit <code>3c0b81d</code>. The check read only the earlier code.</p></div></section>
+
+<section><div class="in"><h2>It found every planted bug</h2>
+<div class="fig"><div><b>22 / 22</b><span>planted bugs shown, one bug per pull request. The second reader was not certain about one. I ran this before the last improvements to the links.</span></div>
+<div><b>11 / 11</b><span>shown when hidden in a real 35-file change. 10 as “looks wrong”, 1 as “you decide”.</span></div>
+<div><b>19–23 s</b><span>for a one-file pull request with the map up to date (2 runs).</span></div>
+<div><b>~3 min</b><span>for the 35-file change, with several checks running at once.</span></div></div>
+<div class="two"><div><h3>Does the map find the right pages?</h3><ul>
+<li>I built the map three times. Each one led from the planted bugs to all 20 affected pages. A typical bug marked 5 to 7 of about 130 entries.</li>
+<li>I tuned the link rules on those same bugs, so I also tested 34 real commits. The map of the old version alone reached 278 of 333 labelled pages.</li>
+<li>Of the 55 misses, 52 come from two commits to code that runs on every request. The report now says “every request” for both.</li></ul></div>
+<div><h3>Does it work without setup?</h3><ul>
+<li>I ran it on a Ruby library with no changes. It showed 2 of 2 planted bugs, and reported no change for a harmless rename.</li>
+<li>In the hidden-bug reports I read, the only other “looks wrong” item was a small one, and the code confirms it: the app stores <code>manifest.json</code> for offline use and never serves the stored copy.</li>
+<li>A full DVinyl map costs about $0.5 at list price. This is my estimate, not a bill.</li></ul></div></div></div></section>
+
+<section><div class="in"><h2>What this means for the existing code</h2><div class="three">
+<div><h3>Keep</h3><ul><li>The benchmark, its planted bugs and the commit labels. They measured this version.</li><li>The idea of a cache by file content.</li><li>The report style: advice for a person, never a verdict.</li></ul></div>
+<div><h3>Change</h3><ul><li>The map covers any language, not only Express with EJS.</li><li>Browser checks become an optional extra, for projects that can start their app.</li></ul></div>
+<div><h3>Drop from the main path</h3><ul><li>Config per project: page lists, logins, seed data, base address.</li><li>Rules written by hand for one framework.</li><li>Approving the whole map.</li></ul><p>I have not deleted any of the old code.</p></div></div></div></section>
+
+<section><div class="in"><div class="two"><div><h2>Limits</h2><ul>
+<li><strong>It reads code. It does not run it.</strong> A finding is a strong hint, not proof.</li>
+<li>It is not formal verification. A clean report does not mean that there are no bugs.</li>
+<li>Planted bugs are simple. Subtle design errors will be harder to find.</li>
+<li>The GitHub workflow file is written but has never run. The direct API connection it needs is also untested: my runs used the local Claude login.</li>
+<li>Pull requests from forks are skipped, because they get no secret key.</li>
+<li>An old map makes the first check slow, because it reads the missing files first.</li></ul></div>
+<div><h2>Next, in this order</h2><ul>
+<li><strong>Run it on GitHub</strong> on one real pull request.</li>
+<li><strong>Run the code for the doubtful items.</strong> Start the old and the new version of the changed part, give both the same input, and show the two outputs. This turns a hint into proof.</li></ul>
+<h3>Try it</h3><p>Run these in the auto-tester folder. A ready map of DVinyl is already there.</p>
+<pre><code>npm run check -- test-projects/bench/app 4a49e52~1 4a49e52 --map test-projects/bench/codemap.json --out test-projects/bench/my-check</code></pre>
+<p>For your own project, use its path and two branches. The first run builds the map. It writes a folder named <code>.autotester</code> in that project:</p>
+<pre><code>npm run check -- ../my-project main my-branch</code></pre></div></div></div></section>
+</body></html>
