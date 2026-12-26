@@ -74,7 +74,17 @@ export function removedUnused(repo: string, base: CodeMap, head: CodeMap, baseLi
   }
   const texts = Object.keys(head.files).map((p) => headText(p) ?? "");
   const moved = (u: Unit) => texts.some((t) => t.split("\n").some((l) => l.includes(u.name) && declares(l, u.name)));
-  const parts = [...gone.values()].filter((u) => !moved(u) && !baseLinks.some((l) => l.to === u.id && !gone.has(l.from) && l.from.includes("#")));
+  // used until this very change, directly or by another part that was: the comparison of behaviour covers it
+  const used = new Set<string>();
+  for (let more = true; more; ) {
+    more = false;
+    for (const l of baseLinks) {
+      if (!gone.has(l.to) || used.has(l.to) || !l.from.includes("#") || (gone.has(l.from) && !used.has(l.from))) continue;
+      used.add(l.to);
+      more = true;
+    }
+  }
+  const parts = [...gone.values()].filter((u) => !moved(u) && !used.has(u.id));
   const own = (u: Unit) => new Set((baseText(fileOf(u.id)) ?? "").split("\n").slice(u.start - 1, u.end).map((l) => l.trim()));
   const past = pastUses(repo, base.commit, parts.map((u) => ({ name: u.name, own: own(u) })));
   const usedBy = (u: Unit) => [...new Set(baseLinks.filter((l) => l.to === u.id && l.from.includes("#") && parts.some((p) => p.id === l.from)).map((l) => l.from))];

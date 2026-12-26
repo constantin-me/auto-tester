@@ -1,14 +1,14 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defaultAsk } from "../codemap/ask.js";
+import { defaultAsk, pool } from "../codemap/ask.js";
 import { buildMap, loadMap, saveMap } from "../codemap/build.js";
 import { removedUnused } from "../codemap/removed.js";
-import { evidence, runTests, testsOfUnits, type TestEvidence } from "../codemap/tests.js";
+import { evidence, isTestFile, runTests, testsOfUnits, type TestEvidence } from "../codemap/tests.js";
 import { entryKey, impactOf, mergeImpact } from "../codemap/impact.js";
 import { fileOf, forwards, linkMap } from "../codemap/links.js";
 import { changes, commitOf, mergeBase, readBlobs } from "../codemap/repo.js";
 import { toMarkdown, type CheckReport } from "../codemap/report.js";
-import { contextOf, review } from "../codemap/review.js";
+import { batches, contextOf, joinReviews, review } from "../codemap/review.js";
 import type { CodeMap } from "../codemap/schema.js";
 
 /**
@@ -51,7 +51,10 @@ step(`${diff.length} changed files, via ${via}`);
 const stored = loadMap(mapFile);
 const b = await buildMap(repo, base, stored, ask);
 if (b.stats.read) saveMap(mapFile, b.map);
-const h = await buildMap(repo, head, b.map, ask);
+// a pull request is often checked again after a small push
+const headFile = `${outDir}/head-map.json`;
+const h = await buildMap(repo, head, b.map, ask, { also: loadMap(headFile) });
+saveMap(headFile, h.map);
 for (const { stats: s, map } of [b, h]) {
   if (s.failed.length) throw new Error(`the map is not complete, these files could not be read:\n${s.failed.map((f) => `  ${f}: ${map.unread[f]}`).join("\n")}`);
 }
@@ -83,8 +86,16 @@ if (testsArg) {
   step(`tests ran on both versions: ${tests.changed.length} different results, ${tests.parts.filter((p) => p.tests.length).length} of ${tests.parts.length} changed parts that can run are run by a test`);
 }
 
-const ctx = contextOf(b.map, h.map, headLinks, impact, diff, headText, aboutArg ? readFileSync(aboutArg, "utf8") : "");
-const result = impact.changed.length ? await review(ctx, diff, ask) : { findings: [], unchanged: "", skipped: [], dropped: [], inputTokens: 0, outputTokens: 0 };
+const about = aboutArg ? readFileSync(aboutArg, "utf8") : "";
+const parts = batches(diff.filter((c) => !isTestFile(c.newPath, testFiles) && (b.map.files[c.path] || h.map.files[c.newPath])));
+if (parts.length > 1) step(`the change is large: compared in ${parts.length} parts`);
+const result = joinReviews(
+  await pool(parts, 4, async (part) => {
+    const own = mergeImpact(impactOf(b.map, baseLinks, part, "base"), impactOf(h.map, headLinks, part, "head"));
+    const elsewhere = parts.filter((p) => p !== part).flatMap((p) => p.map((c) => c.newPath));
+    return review(contextOf(b.map, h.map, headLinks, own, part, headText, about, elsewhere), part, ask);
+  }),
+);
 step(`${result.findings.length} differences, ${result.findings.filter((f) => f.check === "refuted").length} refuted`);
 
 const report: CheckReport = {

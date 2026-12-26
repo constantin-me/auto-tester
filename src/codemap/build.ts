@@ -72,12 +72,12 @@ export async function buildMap(
   ref: string,
   previous: CodeMap | undefined,
   ask: Ask,
-  opts: { concurrency?: number; waitMs?: number; onFile?: (map: CodeMap, stats: BuildStats) => void } = {},
+  opts: { concurrency?: number; /** more facts that may be reused */ also?: CodeMap; waitMs?: number; onFile?: (map: CodeMap, stats: BuildStats) => void } = {},
 ): Promise<{ map: CodeMap; stats: BuildStats }> {
   const commit = commitOf(repo, ref);
   const known = new Map<string, FileFacts>();
   // same path only: unit ids and checks depend on it
-  if (previous?.reader === READER) for (const [path, f] of Object.entries(previous.files)) known.set(`${path}\0${f.blob}`, f);
+  for (const m of [opts.also, previous]) if (m?.reader === READER) for (const [path, f] of Object.entries(m.files)) known.set(`${path}\0${f.blob}`, f);
 
   const map: CodeMap = { schemaVersion: 2, commit, reader: READER, files: {}, unread: {}, ...(previous?.tests ? { tests: previous.tests } : {}) };
   // names stay the same between versions of a file, so that the two maps can be compared

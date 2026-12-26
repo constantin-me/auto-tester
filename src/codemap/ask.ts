@@ -58,7 +58,7 @@ export function askApi(client: Anthropic = new Anthropic({ maxRetries: 12 })): A
   };
 }
 
-const TIMEOUT_MS = 300_000;
+const TIMEOUT_MS = 600_000;
 
 /** `claude -p` with no tools, settings or project files: it sees only the question. */
 export function askCli(bin = "claude"): Ask {

@@ -76,7 +76,36 @@ interface Context {
   skipped: string[];
 }
 
-export function contextOf(base: CodeMap, head: CodeMap, links: Link[], impact: Impact, diff: FileChange[], textAtHead: (path: string) => string | undefined, about: string): Context {
+/** A large change is read in several parts. Files stay whole and in path order, so that related ones stay together. */
+export function batches(diff: FileChange[], limit = MAX_DIFF_CHARS): FileChange[][] {
+  const out: FileChange[][] = [];
+  let size = Infinity;
+  for (const c of [...diff].sort((a, b) => a.newPath.localeCompare(b.newPath))) {
+    // a file that is too large on its own is reported as left out, and takes no other with it
+    const own = c.patch.length > limit ? 0 : c.patch.length;
+    if (size + own > limit) {
+      out.push([]);
+      size = 0;
+    }
+    out.at(-1)!.push(c);
+    size += own;
+  }
+  return out;
+}
+
+export function joinReviews(parts: ReviewResult[]): ReviewResult {
+  const all = <K extends "findings" | "skipped" | "dropped">(key: K) => parts.flatMap((p) => p[key] as unknown[]) as ReviewResult[K];
+  return {
+    findings: all("findings").map((f, i) => ({ ...f, id: `C${i + 1}` })),
+    unchanged: parts.map((p) => p.unchanged).filter(Boolean).join(" "),
+    skipped: all("skipped"),
+    dropped: all("dropped"),
+    inputTokens: parts.reduce((n, p) => n + p.inputTokens, 0),
+    outputTokens: parts.reduce((n, p) => n + p.outputTokens, 0),
+  };
+}
+
+export function contextOf(base: CodeMap, head: CodeMap, links: Link[], impact: Impact, diff: FileChange[], textAtHead: (path: string) => string | undefined, about: string, elsewhere: string[] = []): Context {
   const units = new Map<string, Unit>();
   for (const m of [base, head]) for (const f of Object.values(m.files)) for (const u of f.units) units.set(u.id, u);
   const parts: string[] = [];
@@ -95,6 +124,7 @@ export function contextOf(base: CodeMap, head: CodeMap, links: Link[], impact: I
     patches.push(c.patch);
   }
   parts.push(`# Diff\n${patches.join("\n")}`);
+  if (elsewhere.length) parts.push(`# Also changed in this pull request, compared separately and not shown here\n${elsewhere.join("\n")}`);
 
   const facts = impact.changed.flatMap((id) => {
     const u = units.get(id);
@@ -176,10 +206,16 @@ export async function review(ctx: Context, diff: FileChange[], ask: Ask): Promis
   if (!found.length) return out;
 
   const claims = found.map((f, i) => `C${i + 1} at ${f.file}:${f.line}\n  before: ${f.before}\n  after: ${f.after}\n  to see it: ${f.see}`).join("\n");
-  const second = await ask({ model: REVIEW_MODEL, effort: "medium", system: REFUTE, user: `${ctx.text}\n\n# Claims\n${claims}`, schema: Verdicts });
-  out.inputTokens += second.inputTokens;
-  out.outputTokens += second.outputTokens;
-  const byId = new Map(second.value.verdicts.map((v) => [v.id, v]));
+  const byId = new Map<string, z.infer<typeof Verdicts>["verdicts"][number]>();
+  const open = () => found.map((_, i) => `C${i + 1}`).filter((id) => !byId.has(id));
+  // a long list sometimes comes back with gaps: ask once more for what is missing
+  for (let attempt = 0; attempt < 2 && open().length; attempt++) {
+    const missing = attempt ? `\n\nGive a verdict for each of these claims: ${open().join(", ")}.` : "";
+    const second = await ask({ model: REVIEW_MODEL, effort: "medium", system: REFUTE, user: `${ctx.text}\n\n# Claims\n${claims}${missing}`, schema: Verdicts });
+    out.inputTokens += second.inputTokens;
+    out.outputTokens += second.outputTokens;
+    for (const v of second.value.verdicts) byId.set(v.id.match(/\d+/) ? `C${v.id.match(/\d+/)![0]}` : v.id, v);
+  }
   out.findings = found.map((f, i) => {
     const v = byId.get(`C${i + 1}`);
     return {

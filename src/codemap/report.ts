@@ -65,7 +65,11 @@ function testLines(r: CheckReport): string[] {
   const t = r.tests;
   if (!t) return [];
   const out = ["### Tests", "", `${t.passed} of ${plural(t.total, "test")} pass on the new version.`, ""];
-  for (const c of [...t.changed].sort((a, b) => Number(broken(r).includes(b)) - Number(broken(r).includes(a)))) out.push(`- [ ] ${code(c.test)}: ${c.before ?? "not run"} before, ${c.after ?? "not run"} now`);
+  const show = (c: TestEvidence["changed"][number]) => `- ${code(c.test)}: ${c.before ?? "not run"} before, ${c.after ?? "not run"} now`;
+  const worse = t.changed.filter((c) => c.after === "failed" || c.before === "passed");
+  const rest = t.changed.filter((c) => !worse.includes(c));
+  out.push(...worse.map((c) => show(c).replace("- ", "- [ ] ")));
+  if (rest.length) out.push("", `<details><summary>${plural(rest.length, "test")} with another result on the old version: new or changed behaviour that the tests describe</summary>`, "", ...rest.map(show), "", "</details>");
   if (t.total && !t.changed.length) out.push("Every test has the same result on the old version.");
   const gone = new Set(r.removed?.map((x) => x.unit.id));
   const parts = t.parts.filter((p) => !gone.has(p.id));

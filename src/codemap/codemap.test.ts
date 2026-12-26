@@ -12,7 +12,7 @@ import { changes, unreadable } from "./repo.js";
 import { toMarkdown } from "./report.js";
 import { removedUnused } from "./removed.js";
 import { evidence, parseCoveragePy, parseJunit, parseLcov, runTests, testsOfUnits } from "./tests.js";
-import { pointsIntoDiff, review } from "./review.js";
+import { batches, pointsIntoDiff, review } from "./review.js";
 import { FileReading, type CodeMap } from "./schema.js";
 import { isSecretFile, maskSecrets } from "./secrets.js";
 import { gaps, verifyReading } from "./verify.js";
@@ -325,4 +325,26 @@ test("the API gets the allowed values as a rule, not as a hint", async () => {
   const unit = sent.output_config.format.schema.properties.units.items;
   assert.ok(unit.properties.kind.enum.includes("function"));
   assert.equal(unit.additionalProperties, false);
+});
+
+test("a large change is read in parts, whole files, none lost", () => {
+  const file = (newPath: string, size: number) => ({ path: newPath, newPath, status: "modified" as const, patch: "x".repeat(size), hunks: [] });
+  const parts = batches([file("c", 60), file("a", 50), file("b", 40), file("big", 500)], 100);
+  assert.deepEqual(parts.map((p) => p.map((c) => c.newPath)), [["a", "b", "big"], ["c"]]);
+  assert.deepEqual(batches([]), []);
+});
+
+test("a helper of code that was in use until this change is not called unused", () => {
+  const text = "def outer_sum(x):\n    return inner_sum(x)\n\ndef inner_sum(x):\n    return x\n";
+  const main = "from h import outer_sum\n\ndef main():\n    return outer_sum(1)\n";
+  const p = project({ "h.py": text, "m.py": main });
+  try {
+    const head = p.commit({ "h.py": "X = 1\n", "m.py": "def main():\n    return 1\n" });
+    const b = handMap({ "h.py": { text, units: [unit("outer_sum", 1, 2), unit("inner_sum", 4, 5)] }, "m.py": { text: main, units: [unit("main", 3, 4)] } });
+    b.map.commit = p.first;
+    const h = handMap({ "h.py": { text: "X = 1\n", units: [] } });
+    assert.deepEqual(removedUnused(p.dir, b.map, h.map, b.links, changes(p.dir, p.first, head), (f) => (f === "h.py" ? text : main), () => "X = 1\n"), []);
+  } finally {
+    p.done();
+  }
 });
