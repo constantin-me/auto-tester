@@ -30,7 +30,8 @@ const Finding = z.object({
   severity: z.enum(["low", "medium", "high"]),
 });
 export const Review = z.object({ findings: z.array(Finding), unchanged: z.string().describe("one or two sentences: which changed code has no visible effect, and why") });
-export const Verdicts = z.object({ verdicts: z.array(z.object({ id: z.string(), holds: z.enum(["yes", "no", "cannot tell"]), reason: z.string() })) });
+// a short field comes last: after long free text at the end of an item, newer models may stop the list too early
+export const Verdicts = z.object({ verdicts: z.array(z.object({ id: z.string(), reason: z.string(), holds: z.enum(["yes", "no", "cannot tell"]) })) });
 
 export interface Confirmable extends z.infer<typeof Finding> {
   id: string;

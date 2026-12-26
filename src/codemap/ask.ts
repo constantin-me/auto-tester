@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
-import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod/v4";
 import { maskSecrets } from "./secrets.js";
 
@@ -30,6 +29,12 @@ export function defaultAsk(): { ask: Ask; via: string } {
   return { ask: (q) => ask({ ...q, user: maskSecrets(q.user) }), via };
 }
 
+/** Sent as it is: the SDK's zod helper turns `enum` into a hint in the description, and then a model may answer another word. */
+function jsonSchema(type: z.ZodType): Record<string, unknown> {
+  const { $schema: _unused, ...schema } = z.toJSONSchema(type);
+  return schema;
+}
+
 export function askApi(client: Anthropic = new Anthropic({ maxRetries: 12 })): Ask {
   return async (q) => {
     const msg = await client.messages
@@ -37,7 +42,7 @@ export function askApi(client: Anthropic = new Anthropic({ maxRetries: 12 })): A
         model: q.model,
         max_tokens: 64_000,
         system: [{ type: "text", text: q.system, cache_control: { type: "ephemeral" } }],
-        output_config: { format: zodOutputFormat(q.schema), effort: q.effort },
+        output_config: { format: { type: "json_schema", schema: jsonSchema(q.schema) }, effort: q.effort },
         messages: [{ role: "user", content: q.user }],
       })
       .finalMessage();
@@ -58,8 +63,7 @@ const TIMEOUT_MS = 300_000;
 /** `claude -p` with no tools, settings or project files: it sees only the question. */
 export function askCli(bin = "claude"): Ask {
   return async (q) => {
-    const { $schema: _unused, ...schema } = z.toJSONSchema(q.schema);
-    const args = ["-p", "--model", q.model, "--effort", q.effort, "--system-prompt", q.system, "--json-schema", JSON.stringify(schema)];
+    const args = ["-p", "--model", q.model, "--effort", q.effort, "--system-prompt", q.system, "--json-schema", JSON.stringify(jsonSchema(q.schema))];
     args.push("--output-format", "json", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-session-persistence");
     const cwd = mkdtempSync(join(tmpdir(), "autotester-ask-"));
     try {

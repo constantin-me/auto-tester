@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import type { Ask } from "./ask.js";
+import { askApi, type Ask } from "./ask.js";
 import { buildMap } from "./build.js";
 import { impactOf, mergeImpact } from "./impact.js";
 import { linkMap, Resolver } from "./links.js";
@@ -13,7 +13,7 @@ import { toMarkdown } from "./report.js";
 import { removedUnused } from "./removed.js";
 import { evidence, parseCoveragePy, parseJunit, parseLcov, runTests, testsOfUnits } from "./tests.js";
 import { pointsIntoDiff, review } from "./review.js";
-import type { CodeMap, FileReading } from "./schema.js";
+import { FileReading, type CodeMap } from "./schema.js";
 import { isSecretFile, maskSecrets } from "./secrets.js";
 import { gaps, verifyReading } from "./verify.js";
 
@@ -99,9 +99,15 @@ test("a file that cannot be read is reported, not dropped", async () => {
   try {
     const { map, stats } = await buildMap(p.dir, p.first, undefined, async () => {
       throw new Error("no answer");
-    });
+    }, { waitMs: 1 });
     assert.deepEqual(stats.failed, ["a.py"]);
     assert.match(map.unread["a.py"]!, /no answer/);
+    let n = 0; // a service that is busy for a moment does not fail the file
+    const later = await buildMap(p.dir, p.first, undefined, async (q) => {
+      if (++n < 4) throw new Error("busy");
+      return { value: q.schema.parse({ role: "", units: [] }), inputTokens: 1, outputTokens: 1 };
+    }, { waitMs: 1 });
+    assert.deepEqual(later.stats.failed, []);
   } finally {
     p.done();
   }
@@ -302,4 +308,21 @@ test("removed code that nothing used is shown with its history, never as no chan
   } finally {
     p.done();
   }
+});
+
+test("the API gets the allowed values as a rule, not as a hint", async () => {
+  let sent: any;
+  const client = {
+    messages: {
+      stream: (body: unknown) => {
+        sent = body;
+        const message = { stop_reason: "end_turn", content: [{ type: "text", text: '{"role":"","units":[]}' }], usage: { input_tokens: 1, output_tokens: 1 } };
+        return { finalMessage: async () => message };
+      },
+    },
+  };
+  await askApi(client as never)({ model: "m", effort: "low", system: "", user: "", schema: FileReading });
+  const unit = sent.output_config.format.schema.properties.units.items;
+  assert.ok(unit.properties.kind.enum.includes("function"));
+  assert.equal(unit.additionalProperties, false);
 });

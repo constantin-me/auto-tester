@@ -61,6 +61,8 @@ function listing(paths: string[], around?: string): string {
   return [...paths].sort((a, b) => shared(b) - shared(a)).slice(0, MAX_LISTED).sort().join("\n");
 }
 
+const ATTEMPTS = 4;
+
 /**
  * The map of `ref`. Files whose content is already in `previous` are reused; only the others
  * are read. `onFile` is called after each file, so a stopped run can keep its work.
@@ -70,7 +72,7 @@ export async function buildMap(
   ref: string,
   previous: CodeMap | undefined,
   ask: Ask,
-  opts: { concurrency?: number; onFile?: (map: CodeMap, stats: BuildStats) => void } = {},
+  opts: { concurrency?: number; waitMs?: number; onFile?: (map: CodeMap, stats: BuildStats) => void } = {},
 ): Promise<{ map: CodeMap; stats: BuildStats }> {
   const commit = commitOf(repo, ref);
   const known = new Map<string, FileFacts>();
@@ -126,9 +128,12 @@ export async function buildMap(
         map.files[path] = facts;
         break;
       } catch (err) {
-        if (attempt < 2) continue;
+        if (attempt < ATTEMPTS) {
+          await new Promise((done) => setTimeout(done, (opts.waitMs ?? 5000) * attempt)); // a busy service needs time
+          continue;
+        }
         stats.failed.push(path);
-        map.unread[path] = `reading failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`;
+        map.unread[path] = `reading failed: ${(err instanceof Error ? err.message : String(err)).slice(0, 300)}`;
         break;
       }
     }
