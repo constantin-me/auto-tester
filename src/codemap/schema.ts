@@ -72,5 +72,7 @@ export const CodeMap = z.object({
   files: z.record(z.string(), FileFacts),
   /** files not read, and why. Never silent: a change in one of these is reported as not covered */
   unread: z.record(z.string(), z.string()),
+  /** unit id -> tests that ran it, from the last run with a test command, at `commit` */
+  tests: z.object({ commit: z.string(), of: z.record(z.string(), z.array(z.string())) }).optional(),
 });
 export type CodeMap = z.infer<typeof CodeMap>;

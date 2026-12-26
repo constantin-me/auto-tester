@@ -77,7 +77,7 @@ export async function buildMap(
   // same path only: unit ids and checks depend on it
   if (previous?.reader === READER) for (const [path, f] of Object.entries(previous.files)) known.set(`${path}\0${f.blob}`, f);
 
-  const map: CodeMap = { schemaVersion: 2, commit, reader: READER, files: {}, unread: {} };
+  const map: CodeMap = { schemaVersion: 2, commit, reader: READER, files: {}, unread: {}, ...(previous?.tests ? { tests: previous.tests } : {}) };
   // names stay the same between versions of a file, so that the two maps can be compared
   const earlier = (path: string) => {
     const units = previous?.files[path]?.units ?? [];

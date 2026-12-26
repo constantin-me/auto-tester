@@ -2,8 +2,10 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defaultAsk } from "../codemap/ask.js";
 import { buildMap, loadMap, saveMap } from "../codemap/build.js";
+import { removedUnused } from "../codemap/removed.js";
+import { evidence, runTests, testsOfUnits, type TestEvidence } from "../codemap/tests.js";
 import { entryKey, impactOf, mergeImpact } from "../codemap/impact.js";
-import { linkMap } from "../codemap/links.js";
+import { fileOf, forwards, linkMap } from "../codemap/links.js";
 import { changes, commitOf, mergeBase, readBlobs } from "../codemap/repo.js";
 import { toMarkdown, type CheckReport } from "../codemap/report.js";
 import { contextOf, review } from "../codemap/review.js";
@@ -12,6 +14,9 @@ import type { CodeMap } from "../codemap/schema.js";
 /**
  * Check a pull request against the map. No configuration.
  *   npm run check -- <repo> <base> <head> [--map <file>] [--about <file>] [--out <folder>]
+ *     [--tests "<command>"] [--test-files tests,pytest.ini]
+ * With a test command, the head's tests run on both versions, in copies, and are connected to the
+ * map by what they execute. The command writes its results to $AUTOTESTER_OUT, see tests.ts.
  * A missing or old map is brought up to date first. Exit code: 0 = the check ran (whatever it
  * found), 1 = it did not run to the end. A broken check never looks like a clean one.
  */
@@ -23,9 +28,11 @@ const option = (name: string) => {
 const mapArg = option("--map");
 const aboutArg = option("--about");
 const outArg = option("--out");
+const testsArg = option("--tests");
+const testFiles = (option("--test-files") ?? "").split(",").map((f) => f.trim()).filter(Boolean);
 const [repoArg, baseRef, headRef] = argv;
 if (!repoArg || !baseRef || !headRef) {
-  console.error("usage: npm run check -- <path-to-git-repo> <base> <head> [--map <file>] [--about <file with the PR text>] [--out <folder>]");
+  console.error("usage: npm run check -- <path-to-git-repo> <base> <head> [--map <file>] [--about <file with the PR text>] [--out <folder>] [--tests <command>] [--test-files <paths>]");
   process.exit(2);
 }
 
@@ -54,8 +61,25 @@ const textsOf = (map: CodeMap) => {
 };
 const headText = textsOf(h.map);
 const headLinks = linkMap(h.map, headText);
-const impact = mergeImpact(impactOf(b.map, linkMap(b.map, textsOf(b.map)), diff, "base"), impactOf(h.map, headLinks, diff, "head"));
+const baseText = textsOf(b.map);
+const baseLinks = linkMap(b.map, baseText);
+const impact = mergeImpact(impactOf(b.map, baseLinks, diff, "base"), impactOf(h.map, headLinks, diff, "head"));
 step(`${impact.changed.length} changed parts reach ${impact.reached.length} entries`);
+
+const removed = removedUnused(repo, b.map, h.map, baseLinks, diff, baseText, headText);
+step(`${removed.length} removed parts that nothing used`);
+
+let tests: TestEvidence | undefined;
+if (testsArg) {
+  const [before, after] = await Promise.all([base, head].map((c) => runTests(repo, c, testsArg, testFiles, head)));
+  const ofBase = testsOfUnits(b.map, baseLinks, baseText, before!.coverage);
+  b.map.tests = { commit: base, of: ofBase };
+  saveMap(mapFile, b.map);
+  // a list of exports runs nothing, so no test can be missing for it
+  const units = new Map([[b.map, baseText] as const, [h.map, headText] as const].flatMap(([m, text]) => Object.values(m.files).flatMap((f) => f.units.filter((u) => !forwards((text(fileOf(u.id)) ?? "").split("\n").slice(u.start - 1, u.end).join("\n"))).map((u) => [u.id, u] as const))));
+  tests = evidence(impact.changed.flatMap((id) => units.get(id) ?? []), ofBase, testsOfUnits(h.map, headLinks, headText, after!.coverage), before!.outcomes, after!.outcomes, testFiles);
+  step(`tests ran on both versions: ${tests.changed.length} different results, ${tests.parts.filter((p) => p.tests.length).length} of ${tests.parts.length} changed parts that can run are run by a test`);
+}
 
 const ctx = contextOf(b.map, h.map, headLinks, impact, diff, headText, aboutArg ? readFileSync(aboutArg, "utf8") : "");
 const result = impact.changed.length ? await review(ctx, diff, ask) : { findings: [], unchanged: "", skipped: [], dropped: [], inputTokens: 0, outputTokens: 0 };
@@ -68,6 +92,8 @@ const report: CheckReport = {
   files: diff.length,
   impact,
   review: result,
+  removed,
+  tests,
   // both versions, as in `impact`: a removed page counts too
   entriesTotal: new Set([b.map, h.map].flatMap((m) => Object.values(m.files).flatMap((f) => f.units.filter((u) => u.entry).map(entryKey)))).size,
   filesRead: b.stats.read + h.stats.read,

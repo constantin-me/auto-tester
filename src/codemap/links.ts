@@ -42,7 +42,7 @@ const sameLanguage = (a: string, b: string) => {
 
 /** Only imports, exports and lists of names: it passes names on and uses none of them itself. */
 const FORWARD = /^\s*(?:(?:from|import|export|use|pub use|require(?:_relative)?|#include)\b(?!.*(?:function|class|=>|\bconst\b|\blet\b)).*|__all__\s*\+?=.*|["'\w.*]+(?:\s+as\s+\w+)?\s*,?(?:\s*#.*)?|[()[\]{},;\s]*(?:from\s+["'][^"']+["'];?)?)$/;
-const forwards = (text: string) => {
+export const forwards = (text: string) => {
   const lines = text.replace(/("""|''')[\s\S]*?\1/g, "").split("\n").filter((l) => l.trim() && !COMMENT.test(l) && !/^\s*#/.test(l));
   return lines.some((l) => /\b(from|import|export|use|require|__all__)\b/.test(l)) && lines.every((l) => FORWARD.test(l));
 };

@@ -10,6 +10,8 @@ import { impactOf, mergeImpact } from "./impact.js";
 import { linkMap, Resolver } from "./links.js";
 import { changes, unreadable } from "./repo.js";
 import { toMarkdown } from "./report.js";
+import { removedUnused } from "./removed.js";
+import { evidence, parseCoveragePy, parseJunit, parseLcov, runTests, testsOfUnits } from "./tests.js";
 import { pointsIntoDiff, review } from "./review.js";
 import type { CodeMap, FileReading } from "./schema.js";
 import { isSecretFile, maskSecrets } from "./secrets.js";
@@ -240,4 +242,64 @@ test("a clean result needs two readings that agree and a real reason", async () 
   assert.match(ok.r.unchanged, /private helper/);
   assert.equal(ok.r.inputTokens, 2);
   await assert.rejects(run([none("placeholder"), none("")]), /does not count as a clean result/);
+});
+
+test("coverage and results are read from the common formats", () => {
+  const lcov = parseLcov("TN:adds\nSF:/w/src/a.js\nDA:1,1\nDA:2,0\nend_of_record\nTN:\nSF:src/a.js\nDA:2,1\nend_of_record\n", "/w");
+  assert.deepEqual([...lcov].map(([t, f]) => [t, [...f].map(([p, l]) => [p, [...l]])]), [["adds", [["src/a.js", [1]]]]]);
+  const py = parseCoveragePy(JSON.stringify({ files: { "a.py": { contexts: { "1": [""], "2": ["", "t.py::test_a|run", "t.py::test_a|setup"] } } } }));
+  assert.deepEqual([...py.keys()], ["t.py::test_a"]);
+  assert.deepEqual(
+    [...parseJunit('<testsuite><testcase classname="t" name="a &gt; b" time="1"/><testcase classname="t" name="c"><failure message="x">y</failure></testcase><testcase name="d"><skipped/></testcase></testsuite>')],
+    [["t a > b", "passed"], ["t c", "failed"], ["d", "skipped"]],
+  );
+});
+
+test("a test belongs to the parts it runs, not to those it only loads", () => {
+  const text = "RATE = 2\n\ndef used(x):\n    return x * RATE\n\ndef loaded(\n    x: int,\n):\n    return x\n";
+  const { map, links } = handMap({ "a.py": { text, units: [unit("RATE", 1, 1, { kind: "data" }), unit("used", 3, 4), unit("loaded", 6, 9)] } });
+  const of = testsOfUnits(map, links, () => text, new Map([["t", new Map([["a.py", new Set([1, 3, 4, 6, 7])]])]]));
+  assert.deepEqual(of, { "a.py#RATE": ["t"], "a.py#used": ["t"] });
+  assert.deepEqual(evidence([map.files["a.py"]!.units[1]!, map.files["a.py"]!.units[2]!, { ...map.files["a.py"]!.units[1]!, id: "tests/t.py#t" }], of, {}, new Map([["t", "passed"]]), new Map([["t", "failed"]]), ["tests"]), {
+    parts: [{ id: "a.py#used", tests: ["t"] }, { id: "a.py#loaded", tests: [] }],
+    changed: [{ test: "t", before: "passed", after: "failed" }],
+    passed: 0,
+    total: 1,
+  });
+});
+
+test("the same tests run on both versions, and a command without results is an error", async () => {
+  const p = project({ "value.txt": "1\n" });
+  try {
+    const head = p.commit({ "value.txt": "2\n", "tests/run.sh": 'printf "TN:reads\\nSF:value.txt\\nDA:$(cat value.txt),1\\n" > "$AUTOTESTER_OUT/coverage.lcov"\nexit 1\n' });
+    const lines = async (c: string) => [...(await runTests(p.dir, c, "sh tests/run.sh", ["tests"], head)).coverage.get("reads")!.get("value.txt")!];
+    assert.deepEqual([await lines(p.first), await lines(head)], [[1], [2]]);
+    await assert.rejects(runTests(p.dir, head, "echo broken setup", [], head), /broken setup/);
+  } finally {
+    p.done();
+  }
+});
+
+test("removed code that nothing used is shown with its history, never as no change", () => {
+  const helpers = "def cut_off(x):\n    return helper(x)\n\ndef never(x):\n    # like this:\n    y = never(1)\n\ndef kept(x):\n    return x\n\ndef in_use(x):\n    return x\n\ndef helper(x):\n    return x\n";
+  const p = project({ "h.py": helpers, "m.py": "from h import cut_off, in_use\n\ndef main():\n    return cut_off(in_use(1))\n" });
+  try {
+    const cutAt = p.commit({ "m.py": "from h import in_use\n\ndef main():\n    return in_use(1)\n" });
+    const head = p.commit({ "h.py": "def kept(x):\n    return x\n", "m.py": "def main():\n    return 1\n" });
+    const main = "from h import in_use\n\ndef main():\n    return in_use(1)\n";
+    const b = handMap({ "h.py": { text: helpers, units: [unit("cut_off", 1, 2), unit("never", 4, 6), unit("kept", 8, 9), unit("in_use", 11, 12), unit("helper", 14, 15)] }, "m.py": { text: main, units: [unit("main", 3, 4)] } });
+    b.map.commit = cutAt;
+    const h = handMap({ "h.py": { text: "def kept(x):\n    return x\n", units: [unit("kept", 1, 2)] } });
+    const removed = removedUnused(p.dir, b.map, h.map, b.links, changes(p.dir, cutAt, head), (path) => (path === "h.py" ? helpers : main), () => "def kept(x):\n    return x\n");
+    assert.deepEqual(removed.map((r) => [r.unit.name, r.neverUsed, r.lastUse?.line]), [["cut_off", false, "return cut_off(in_use(1))"], ["helper", false, undefined], ["never", true, undefined]]);
+    const report = toMarkdown({
+      repo: "r", base: cutAt, head, files: 2, impact: { changed: [], reached: [], everywhere: [], uncovered: [] }, entriesTotal: 1, filesRead: 0, seconds: 1, removed,
+      review: { findings: [], unchanged: "", skipped: [], dropped: [], inputTokens: 0, outputTokens: 0 },
+    });
+    assert.match(report, /^## No behaviour change found, 3 removed parts to confirm/);
+    assert.match(report, /`h\.py#helper`.*\n.*Used only by `h\.py#cut_off`, removed too/);
+    assert.match(report, /which removed `return cut_off\(in_use\(1\)\)` from `m\.py`/);
+  } finally {
+    p.done();
+  }
 });
