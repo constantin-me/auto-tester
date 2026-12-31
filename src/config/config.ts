@@ -71,6 +71,8 @@ export const Config = z.object({
   }),
   jev: z
     .object({
+      /** typesafe = Jev. claude-code = a Claude model through the local CLI, to compare judges */
+      provider: z.enum(["typesafe", "claude-code"]).default("typesafe"),
       /** System One model; SDK default is jev-latest */
       model: z.string().optional(),
       /** parallel judgment requests in flight */

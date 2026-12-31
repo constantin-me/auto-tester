@@ -17,7 +17,8 @@
     "qa:seed": "tsx src/cli/qa-seed.ts",
     "qa:baseline": "tsx --env-file-if-exists=.env src/cli/qa-baseline.ts",
     "qa:check": "tsx --env-file-if-exists=.env src/cli/qa-check.ts",
-    "qa:report": "tsx src/cli/qa-report.ts"
+    "qa:report": "tsx src/cli/qa-report.ts",
+    "bench": "tsx src/cli/bench.ts"
   },
   "author": "",
   "license": "MIT",

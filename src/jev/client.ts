@@ -1,4 +1,5 @@
 import { TypeSafeClient, TypeSafeError, type EntryType, type Fetch, type Questions, type SystemOneResult } from "@typesafe-ai/sdk";
+import { claudeFetch } from "./claude-judge.js";
 
 /**
  * Thin wrapper over the TypeSafe System One client (Jev).
@@ -21,6 +22,8 @@ export interface JudgeOptions {
   /** injectable transport, used by tests to run without a key or network */
   fetch?: Fetch;
   onUsage?: UsageSink;
+  /** per request; the SDK default suits Jev, a CLI-backed model needs longer */
+  timeoutMs?: number;
 }
 
 export class Judge {
@@ -30,7 +33,7 @@ export class Judge {
 
   constructor(opts: JudgeOptions = {}) {
     try {
-      this.client = new TypeSafeClient({ apiKey: opts.apiKey, fetch: opts.fetch, defaultModel: opts.model });
+      this.client = new TypeSafeClient({ apiKey: opts.apiKey, fetch: opts.fetch, defaultModel: opts.model, ...(opts.timeoutMs ? { timeout: opts.timeoutMs } : {}) });
     } catch (err) {
       if (err instanceof TypeSafeError && !opts.apiKey && !process.env.TYPESAFE_API_KEY?.trim()) {
         throw new Error("TYPESAFE_API_KEY is not set. Add it to .env (next to ANTHROPIC_KEY) to run Jev judgments.", {
@@ -54,6 +57,14 @@ export class Judge {
     });
     return result.answers;
   }
+}
+
+/** The judge a config asks for: Jev, or a Claude model answering the same questions (local comparison). */
+export function judgeFor(jev: { provider: "typesafe" | "claude-code"; model?: string }, onUsage: UsageSink): Judge {
+  if (jev.provider === "typesafe") return new Judge({ model: jev.model, onUsage });
+  if (!jev.model) throw new Error("jev.model is required with jev.provider claude-code");
+  // the key is never sent anywhere: claudeFetch replaces the network transport
+  return new Judge({ model: jev.model, onUsage, apiKey: "unused", fetch: claudeFetch(), timeoutMs: 200_000 });
 }
 
 /** Run `fn` over items with at most `limit` in flight, preserving order. */

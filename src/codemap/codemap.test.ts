@@ -6,8 +6,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { askApi, type Ask } from "./ask.js";
 import { buildMap } from "./build.js";
+import { sideOf } from "./check.js";
+import { chunksOf, closeReading } from "./close.js";
 import { impactOf, mergeImpact } from "./impact.js";
 import { linkMap, Resolver } from "./links.js";
+import { difference } from "./live.js";
 import { changes, unreadable } from "./repo.js";
 import { toMarkdown } from "./report.js";
 import { removedUnused } from "./removed.js";
@@ -347,4 +350,55 @@ test("a helper of code that was in use until this change is not called unused", 
   } finally {
     p.done();
   }
+});
+
+/** The cart page answers with a new field name; the about page stays. */
+async function renamedAnswer() {
+  const p = project(FILES);
+  const before = await buildMap(p.dir, p.first, undefined, fakeAsk([]));
+  const head = p.commit({ "app/views.py": FILES["app/views.py"]!.replace("gross_price(3))", "gross_price(4))") });
+  const after = await buildMap(p.dir, head, before.map, fakeAsk([]));
+  return { p, base: sideOf(p.dir, before.map), head: sideOf(p.dir, after.map), diff: changes(p.dir, p.first, head) };
+}
+
+test("a changed part is shown with its old and new lines and with the code it uses", async () => {
+  const { p, base, head, diff } = await renamedAnswer();
+  try {
+    const [chunk, ...others] = chunksOf(base, head, diff);
+    assert.equal(others.length, 0);
+    assert.match(chunk!.text, /^-\t.*gross_price\(3\)/m);
+    assert.match(chunk!.text, /^\+4\t.*gross_price\(4\)/m);
+    assert.match(chunk!.around, /app\/prices\.py#gross_price, used by it/);
+  } finally {
+    p.done();
+  }
+});
+
+test("the second reading settles what is in doubt, adds an answer that does not fit, and leaves what is meant", async () => {
+  const { p, base, head, diff } = await renamedAnswer();
+  try {
+    const finding = (id: string, intent: "unclear" | "meant" | "looks wrong") => ({ id, title: id, before: "", after: "", see: "", entries: [], at: [], file: "app/views.py", line: 4, intent, why: "", severity: "low" as const, check: "confirmed" as const, checkReason: "" });
+    const way = (line: number, fits: boolean, problem: string | null) => ({ line, when: "always", answer: "cart.html", compare: "none", fits, problem, expected: null, severity: "low" });
+    const settled: string[] = [];
+    const ask: Ask = async (q) => {
+      if (q.system.startsWith("You check how a program answers")) return { value: q.schema.parse({ ways: [way(4, false, "wrong price"), way(4, true, null)] }), inputTokens: 1, outputTokens: 1 };
+      settled.push(...[...q.user.matchAll(/^(C\d+) at/gm)].map((m) => m[1]!));
+      const v = (id: string, verdict: string, sameAs: string | null = null) => ({ id, reason: "r", sameAs, verdict });
+      return { value: q.schema.parse({ verdicts: [v("C1", "a person must decide"), v("C3", "not true"), v("C4", "wrong", "C1")] }), inputTokens: 1, outputTokens: 1 };
+    };
+    const r = await closeReading(base, head, diff, [finding("C1", "unclear"), finding("C2", "meant"), finding("C3", "looks wrong")], ask, { read: false, ways: true });
+    assert.deepEqual(settled, ["C1", "C3", "C4"]);
+    // C4 is the same problem as C1, which takes over the harder verdict
+    assert.deepEqual(r.findings.map((f) => [f.id, f.intent, f.check]), [["C1", "looks wrong", "confirmed"], ["C2", "meant", "confirmed"], ["C3", "looks wrong", "refuted"]]);
+  } finally {
+    p.done();
+  }
+});
+
+test("two answers are equal when only times and new ids differ", () => {
+  const answer = (body: string, status = 200) => ({ status, head: [], body });
+  const id = (c: string) => c.repeat(24);
+  assert.equal(difference(answer(`{"id":"${id("a")}","at":"2026-01-01T00:00:00Z"}`), answer(`{"id":"${id("b")}","at":"2026-02-02T00:00:00Z"}`), ""), undefined);
+  assert.match(difference(answer(id("a")), answer(id("b")), id("a"))!, /<new id>/);
+  assert.match(difference(answer("ok"), answer("ok", 500), "")!, /old: status 200[\s\S]*new: status 500/);
 });
