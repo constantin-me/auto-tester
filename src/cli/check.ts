@@ -1,15 +1,15 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defaultAsk, pool } from "../codemap/ask.js";
+import { defaultAsk } from "../codemap/ask.js";
 import { buildMap, loadMap, saveMap } from "../codemap/build.js";
+import { compare, reach, sideOf } from "../codemap/check.js";
+import { closeReading } from "../codemap/close.js";
 import { removedUnused } from "../codemap/removed.js";
-import { evidence, isTestFile, runTests, testsOfUnits, type TestEvidence } from "../codemap/tests.js";
-import { entryKey, impactOf, mergeImpact } from "../codemap/impact.js";
-import { fileOf, forwards, linkMap } from "../codemap/links.js";
-import { changes, commitOf, mergeBase, readBlobs } from "../codemap/repo.js";
+import { evidence, runTests, testsOfUnits, type TestEvidence } from "../codemap/tests.js";
+import { entryKey } from "../codemap/impact.js";
+import { fileOf, forwards } from "../codemap/links.js";
+import { changes, commitOf, mergeBase } from "../codemap/repo.js";
 import { toMarkdown, type CheckReport } from "../codemap/report.js";
-import { batches, contextOf, joinReviews, review } from "../codemap/review.js";
-import type { CodeMap } from "../codemap/schema.js";
 
 /**
  * Check a pull request against the map. No configuration.
@@ -60,15 +60,9 @@ for (const { stats: s, map } of [b, h]) {
 }
 step(`map ready: ${b.stats.read + h.stats.read} files read, ${h.stats.reused} reused`);
 
-const textsOf = (map: CodeMap) => {
-  const blobs = readBlobs(repo, Object.values(map.files).map((f) => f.blob));
-  return (path: string) => (map.files[path] ? blobs.get(map.files[path].blob) : undefined);
-};
-const headText = textsOf(h.map);
-const headLinks = linkMap(h.map, headText);
-const baseText = textsOf(b.map);
-const baseLinks = linkMap(b.map, baseText);
-const impact = mergeImpact(impactOf(b.map, baseLinks, diff, "base"), impactOf(h.map, headLinks, diff, "head"));
+const [baseSide, headSide] = [sideOf(repo, b.map), sideOf(repo, h.map)];
+const [baseText, baseLinks, headText, headLinks] = [baseSide.text, baseSide.links, headSide.text, headSide.links];
+const impact = reach(baseSide, headSide, diff);
 step(`${impact.changed.length} changed parts reach ${impact.reached.length} entries`);
 
 const removed = removedUnused(repo, b.map, h.map, baseLinks, diff, baseText, headText);
@@ -87,15 +81,11 @@ if (testsArg) {
 }
 
 const about = aboutArg ? readFileSync(aboutArg, "utf8") : "";
-const parts = batches(diff.filter((c) => !isTestFile(c.newPath, testFiles) && (b.map.files[c.path] || h.map.files[c.newPath])));
-if (parts.length > 1) step(`the change is large: compared in ${parts.length} parts`);
-const result = joinReviews(
-  await pool(parts, 4, async (part) => {
-    const own = mergeImpact(impactOf(b.map, baseLinks, part, "base"), impactOf(h.map, headLinks, part, "head"));
-    const elsewhere = parts.filter((p) => p !== part).flatMap((p) => p.map((c) => c.newPath));
-    return review(contextOf(b.map, h.map, headLinks, own, part, headText, about, elsewhere), part, ask);
-  }),
-);
+const compared = await compare(repo, baseSide, headSide, ask, { about, testFiles });
+if (compared.parts > 1) step(`the change was large: compared in ${compared.parts} parts`);
+// a second reading: every answer of a changed endpoint next to its neighbours, and a verdict on what is in doubt
+const second = await closeReading(baseSide, headSide, compared.diff, compared.review.findings, ask, { about, read: false, ways: true });
+const result = { ...compared.review, findings: second.findings, inputTokens: compared.review.inputTokens + second.inputTokens, outputTokens: compared.review.outputTokens + second.outputTokens };
 step(`${result.findings.length} differences, ${result.findings.filter((f) => f.check === "refuted").length} refuted`);
 
 const report: CheckReport = {
